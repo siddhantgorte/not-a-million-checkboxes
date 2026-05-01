@@ -7,7 +7,9 @@ import { Server } from 'socket.io';
 import { publisher, subscriber, redis } from './redis-connection.js'
 
 const CHECKBOX_SIZE = 100
-const CHECKBOX_STATE_KEY = 'checkbox-state'
+const CHECKBOX_STATE_KEY = 'checkbox-state:v1'
+
+const rateLimitingHashMap = new Map()
 
 async function main() {
     const PORT = process.env.PORT ?? 8000;
@@ -33,12 +35,23 @@ async function main() {
         socket.on('client:checkbox:change', async (data) => {
             console.log(`[Socket:${socket.id}]:client:checkbox:change`,  data);
             
+            const lastOperationTime = await redis.get(`rate-limiting:${socket.id}`)
+
+            if (lastOperationTime) {
+                const timeElapsed = Date.now() - lastOperationTime
+                if (timeElapsed < 5.5*1000) {
+                    socket.emit('server:error', {error: 'Please wait'})
+                    return
+                }
+            }
+            await redis.set(`rate-limiting:${socket.id}`, Date.now())
+
             const existingState =  await redis.get(CHECKBOX_STATE_KEY)
             
             if (existingState) {
                 const remoteData = JSON.parse(existingState)
                 remoteData[data.index] = data.checked
-                redis.set(CHECKBOX_STATE_KEY, JSON.stringify(remoteData))
+                await redis.set(CHECKBOX_STATE_KEY, JSON.stringify(remoteData))
             } else {
                 await redis.set(
                     CHECKBOX_STATE_KEY, 
